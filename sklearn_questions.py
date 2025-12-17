@@ -82,6 +82,10 @@ class KNearestNeighbors(ClassifierMixin, BaseEstimator):
         self : instance of KNearestNeighbors
             The current instance of the classifier
         """
+        validate_data(self, X, y, reset=True)
+        self.X_ = X
+        self.y_ = y
+
         return self
 
     def predict(self, X):
@@ -97,7 +101,28 @@ class KNearestNeighbors(ClassifierMixin, BaseEstimator):
         y : ndarray, shape (n_test_samples,)
             Predicted class labels for each test data sample.
         """
-        y_pred = np.zeros(X.shape[0])
+        check_is_fitted(self)
+        X = validate_data(self, X, reset=False)
+
+        n_train = self.X_.shape[0]
+        k = self.n_neighbors
+        if k < 1:
+            raise ValueError("n_neighbors must be >= 1.")
+        if k > n_train:
+            raise ValueError(
+                "n_neighbors must be less than or equal to the number of training samples."
+            )
+
+        distances = pairwise_distances(X, self.X_, metric="euclidean")
+        neighbor_idx = np.argpartition(distances, kth=k - 1, axis=1)[:, :k]
+
+        y_neighbors = self.y_[neighbor_idx]
+        y_pred = np.empty(X.shape[0], dtype=self.y_.dtype)
+
+        for i in range(X.shape[0]):
+            values, counts = np.unique(y_neighbors[i], return_counts=True)
+            y_pred[i] = values[np.argmax(counts)]
+
         return y_pred
 
     def score(self, X, y):
