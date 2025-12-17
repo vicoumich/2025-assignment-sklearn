@@ -82,9 +82,12 @@ class KNearestNeighbors(ClassifierMixin, BaseEstimator):
         self : instance of KNearestNeighbors
             The current instance of the classifier
         """
-        validate_data(self, X, y, reset=True)
-        self.X_ = X
-        self.y_ = y
+        from sklearn.utils.multiclass import check_classification_targets
+        check_classification_targets(y)
+        X, y = validate_data(self, X, y, reset=True)
+        self.X_ = np.asarray(X)
+        self.y_ = np.asarray(y)
+        self.classes_ = np.unique(self.y_)
 
         return self
 
@@ -104,21 +107,24 @@ class KNearestNeighbors(ClassifierMixin, BaseEstimator):
         check_is_fitted(self)
         X = validate_data(self, X, reset=False)
 
-        n_train = self.X_.shape[0]
+        X = np.asarray(X)
+        X_train = self.X_
+        y_train = self.y_
+
+        n_train = X_train.shape[0]
         k = self.n_neighbors
         if k < 1:
             raise ValueError("n_neighbors must be >= 1.")
         if k > n_train:
             raise ValueError(
-                "n_neighbors must be less than or equal to the number of training samples."
+                "n_neighbors must be <= to the number of training samples."
             )
 
-        distances = pairwise_distances(X, self.X_, metric="euclidean")
+        distances = pairwise_distances(X, X_train, metric="euclidean")
         neighbor_idx = np.argpartition(distances, kth=k - 1, axis=1)[:, :k]
+        y_neighbors = y_train[neighbor_idx]
 
-        y_neighbors = self.y_[neighbor_idx]
-        y_pred = np.empty(X.shape[0], dtype=self.y_.dtype)
-
+        y_pred = np.empty(X.shape[0], dtype=y_train.dtype)
         for i in range(X.shape[0]):
             values, counts = np.unique(y_neighbors[i], return_counts=True)
             y_pred[i] = values[np.argmax(counts)]
@@ -141,8 +147,9 @@ class KNearestNeighbors(ClassifierMixin, BaseEstimator):
             Accuracy of the model computed for the (X, y) pairs.
         """
         X, y = validate_data(self, X, y, reset=False)
+        y = np.asarray(y)
         y_pred = self.predict(X)
-        return np.mean(y_pred == y)
+        return float(np.mean(y_pred == y))
 
 
 class MonthlySplit(BaseCrossValidator):
@@ -164,6 +171,27 @@ class MonthlySplit(BaseCrossValidator):
     def __init__(self, time_col='index'):  # noqa: D107
         self.time_col = time_col
 
+    def _get_time_values(self, X):
+        if self.time_col == 'index':
+            time_values = X.index
+        else:
+            time_values = X[self.time_col]
+
+        if not pd.api.types.is_datetime64_any_dtype(time_values):
+            raise ValueError("The time column/index must be of datetime type.")
+
+        if pd.isna(time_values).any():
+            raise ValueError("The time column/index contains missing values.")
+
+        return pd.DatetimeIndex(time_values)
+
+    def _get_months(self, X):
+        time_values = self._get_time_values(X)
+        months = pd.PeriodIndex(time_values, freq='M')
+        unique_months = months.unique()
+        unique_months = unique_months.sort_values()
+        return months, unique_months
+
     def get_n_splits(self, X, y=None, groups=None):
         """Return the number of splitting iterations in the cross-validator.
 
@@ -182,7 +210,8 @@ class MonthlySplit(BaseCrossValidator):
         n_splits : int
             The number of splits.
         """
-        return 0
+        _, unique_months = self._get_months(X)
+        return max(len(unique_months) - 1, 0)
 
     def split(self, X, y, groups=None):
         """Generate indices to split data into training and test set.
@@ -205,11 +234,14 @@ class MonthlySplit(BaseCrossValidator):
             The testing set indices for that split.
         """
 
-        n_samples = X.shape[0]
-        n_splits = self.get_n_splits(X, y, groups)
+        months, unique_months = self._get_months(X)
+        n_splits = max(len(unique_months) - 1, 0)
+
         for i in range(n_splits):
-            idx_train = range(n_samples)
-            idx_test = range(n_samples)
-            yield (
-                idx_train, idx_test
-            )
+            train_month = unique_months[i]
+            test_month = unique_months[i + 1]
+
+            idx_train = np.flatnonzero(months == train_month)
+            idx_test = np.flatnonzero(months == test_month)
+
+            yield idx_train, idx_test
